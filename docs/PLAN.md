@@ -1,6 +1,8 @@
 # HD60 driver plan
 
-Status: planning only. This repository currently contains no driver code.
+Status: planning only. This repository currently contains no driver code. The
+reference Linux driver (`hd60-linux`) was baseline-tested on our card on
+2027-01-01; see [Baseline hardware validation](#baseline-hardware-validation-2027-01-01).
 
 Target device: the **original Elgato Game Capture HD60**, USB `0fd9:005c`.
 This is not the HD60 S, HD60 S+, HD60 X or HD60 Pro; those are different devices
@@ -10,16 +12,53 @@ This is not the HD60 S, HD60 S+, HD60 X or HD60 Pro; those are different devices
 
 Every protocol claim below is tagged with one of:
 
-- **[verified]** — reproduced on hardware by this project. Nothing has been tagged
-  verified yet: no hardware test has been run by this project.
+- **[verified]** — reproduced on hardware in this project's tests. Baseline tests
+  on 2027-01-01 used the reference `hd60-linux` driver, not our code; only what
+  those tests actually demonstrated is marked verified below.
 - **[reference]** — taken from prior work (`hd60-macos` and/or `hd60-linux`). Both
-  projects report hardware testing on the original HD60; that is their result, not
-  ours yet.
+  projects report hardware testing on the original HD60; the 2027-01-01 baseline
+  reproduced part of that with `hd60-linux` and is marked **[verified]** below.
 - **[guessed]** — not established by either reference; must be tested before relying
   on it.
 
 The references also credit [elgato-gchd](https://github.com/tolga9009/elgato-gchd)
 (MIT) for register-level groundwork and the shutdown handshake.
+
+## Baseline hardware validation (2027-01-01)
+
+Before writing our own driver, the reference `hd60-linux` (commit `967d9fa`) was
+run on the original HD60 on Debian 13 (x86_64). This validates the reference
+protocol path on our hardware; it does **not** validate our code.
+
+Setup and results:
+
+- The original HD60 enumerated as `0fd9:005c` on the test host **[verified]**.
+- `scripts/smoke.sh 10`: **PASS**. Uploading the tested firmware image (1477
+  records) succeeded and the card streamed **[verified, reference driver]**.
+- The driver measured a 720p60 HDMI input and reconfigured the card from its
+  initial 1080p setup to the 720p60 input/output setup **[verified, reference
+  driver]**.
+- The 10 s smoke capture was 12 MB: H.264 1280×720 at 60000/1001 fps, live
+  picture (YAVG 146), audio present with mean volume -38.0 dB **[verified for
+  that capture]**.
+- A separate ~19 s capture played in `ffplay`: H.264 High profile, 720p at
+  59.94 fps plus MPEG-1 Layer II audio at 48 kHz stereo; one H.264 decode error
+  occurred and was concealed during playback **[verified for that capture]**.
+- Passthrough monitor (HDMI OUT) showed no input for about half the recording,
+  then flicker; the captured playback did not show this and replacing the HDMI
+  OUT cable fixed the flicker **[observation; cable issue, not investigated
+  further]**.
+
+Not established by this baseline (still **[reference]** or **[guessed]**):
+
+- Our own driver, the macOS path, and any Windows/WinUSB behavior.
+- 1080p60/1080p30 output streaming, 1080p/720p50/576p50 inputs, HDCP and
+  no-signal picture states, bitrate/parameter overrides, isolated
+  receiver-register values, and the clean-shutdown handshake acknowledgement
+  (smoke only proved the stop path exited 0 within the script timeout).
+- The tested baseline source is 720p60, so milestone 1's 1080p60-only setup
+  would need a 1080p source or the `hd60-linux` input-detection/720p60 port
+  before reproducing this capture on that source.
 
 ## Prior work and licenses
 
@@ -57,6 +96,10 @@ vendor control requests plus three bulk endpoints:
 | `0x82` | bulk IN | MPEG-TS stream (H.264 + MPEG-1 Layer II audio) |
 | `0x81`, `0x83` | bulk IN | present; unused by the references |
 
+The 2027-01-01 baseline uploaded firmware on EP `0x01` and streamed MPEG-TS from
+EP `0x82` successfully **[verified]**; the remaining endpoint details and unused
+`0x81`/`0x83` stay **[reference]**.
+
 A card that enumerates at USB full speed is not usable; re-plug it into a rear USB
 port on the mainboard. Some front-panel hubs fail to enumerate it at all
 (**[reference]**, hardware notes in `hd60-linux`).
@@ -89,7 +132,9 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
     record has `type = 0x01` (EOF) **[reference]**.
   - The tested image is 1477 records, 30975 bytes negotiated wire format, SHA-256
     `285bae6c7313fe12be513ca6c7a1c6790eb0ff8071a8e306170987004d941ebb`
-    **[reference]**.
+    **[reference]**. Baseline uploading this 1477-record tested image succeeded
+    and the bridge started on our card **[verified]**; the byte-level record
+    layout was not independently inspected here and stays **[reference]**.
 - After the records, send the 8-byte command
   `08 00 00 00 70 00 00 00`, which starts execution at `0x70000000`
   **[reference]**.
@@ -115,10 +160,16 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
   (`hd60-macos` uses up to 2,500 status polls per wait, proceeds, and errors after
   20 consecutive failed waits **[reference]**).
 - Register poll loops are bounded (5,000 tries in both references) **[reference]**.
+- The baseline reference run drove the recorded init/poll machinery from cold
+  boot through stream start **[verified, reference driver]**; the timeout values
+  above stay **[reference]**.
 - The traced 720p60 and 1080p30 sequences contain an HDMI-receiver re-init whose
   lock poll never completes on replay **[reference]**. `hd60-linux` therefore derives
-  them from 1080p60 by replacing only same-position changed ops; those derived
-  sequences are **[reference]** and untested by us. Milestone 1 uses 1080p60 only.
+  them from 1080p60 by replacing only same-position changed ops **[reference]**.
+  In the 2027-01-01 baseline, the derived 720p60 setup worked when the card was
+  reconfigured from the initial 1080p setup to a 720p60 input **[verified]**.
+  The derived 1080p30 setup and 1080p60 stream output were not validated;
+  milestone 1 starts with the 1080p60 path.
 
 ### Encoder parameters (I²C `0x66`)
 
@@ -140,12 +191,17 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
 - Some bad values stop the encoder until the card is power-cycled (unplugged); a USB
   reset is not enough **[reference]**. Milestone 1 only uses Elgato's recorded values
   (with optional documented bitrate derivation); no experimental register writes.
+  The baseline did not exercise bitrate overrides or raw parameter writes; all
+  encoder-parameter derivations and warnings remain **[reference]**.
 
 ### Stream (EP `0x82`)
 
-- MPEG-TS: H.264 High@4.0, 1920×1080 at 59.94 fps (60000/1001), IBBP GOP 12, up to
-  about 40 Mbit/s; MPEG-1 Layer II audio, 48 kHz stereo, attenuated about 21 dB by
-  the card **[reference]**.
+- MPEG-TS: H.264 (reference reports High@4.0, 1920×1080 at 59.94 fps
+  (60000/1001), IBBP GOP 12, up to about 40 Mbit/s) plus MPEG-1 Layer II audio,
+  48 kHz stereo, attenuated about 21 dB by the card **[reference]**. Baseline
+  verified a captured stream with H.264 High profile, 1280×720 at 59.94 fps and
+  MPEG-1 Layer II audio at 48 kHz stereo **[verified]**; the ~21 dB attenuation
+  figure was not measured against a known input level.
 - Video PES packets have no declared length; the last TS packet of a frame is padded
   with adaptation-field stuffing, which marks frame end **[reference]**.
 - The encoder always runs at 59.94 fps in hardware; timing registers change only what
@@ -153,9 +209,10 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
 - Bulk IN transfers should be multiples of 188 bytes. `hd60-macos` uses eight async
   188 KB transfers; `hd60-linux` measured lower latency with 16 KB transfers
   **[reference]**.
-- Picture states reported by `hd60-linux` **[reference]**: blank/HDCP = luma 0,
-  card no-signal screen = luma 29, real black = luma 16. This project will not
-  bypass HDCP.
+- Baseline capture showed a live picture (YAVG 146) **[verified for that
+  capture]**. The classification constants were not exercised (no HDCP/no-signal
+  test) and remain **[reference]**: blank/HDCP = luma 0, card no-signal screen =
+  luma 29, real black = luma 16. This project will not bypass HDCP.
 
 ### Clean shutdown
 
@@ -165,7 +222,10 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
   `0x66`, read 3 bytes back, send control OUT `0x0c` with payload `0c 0b 80`, until
   the read-back is `33 44 55` **[reference]** (handshake originally from
   `elgato-gchd`). Skipping shutdown can leave the card needing a replug
-  **[reference]**.
+  **[reference]**. Baseline: `smoke.sh` sent SIGINT and the recorder stopped
+  within the script's 10 s window with exit code 0 **[verified]**; whether the
+  `33 44 55` acknowledgement was reached was not separately recorded, so the
+  stop-sequence details stay **[reference]**.
 
 ### HDMI input measurement and timing (later milestone)
 
@@ -175,9 +235,12 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
 - `64:63` / `66:65` values identify 1080p, 720p60, 720p50, 576p50 and no-signal
   **[reference]**; constants match `elgato-gchd`.
 - `hd60-linux` rewrites input timing registers for 720p/576p inputs and uses the
-  720p output setup **[reference]**. Not needed for milestone 1 (1080p input with
-  Elgato's 1080p60 setup). Elgato's sequences only set the encoder for 1080p input;
-  other inputs are black or cropped without this logic **[reference]**.
+  720p output setup **[reference]**. Baseline verified receiver measurement and
+  reconfiguration from the initial 1080p setup to a 720p60 input worked on our
+  source **[verified]**. Milestone 1 as scoped is still 1080p60-only; porting this
+  input detection is required to reproduce the baseline 720p60 capture with our
+  own code. Elgato's sequences only set the encoder for 1080p input; other inputs
+  are black or cropped without this logic **[reference]**.
 
 ## Firmware acquisition and validation
 
@@ -195,8 +258,11 @@ extracted on the user's machine.
   to the wire layout the card expects and stops at the EOF record **[reference]**.
 - The extracted image is 30,975 bytes with SHA-256
   `285bae6c7313fe12be513ca6c7a1c6790eb0ff8071a8e306170987004d941ebb`
-  **[reference]**. Our implementation should validate record lengths, checksums and
-  EOF, and report whether the image matches this tested hash.
+  **[reference]**. Baseline installed and uploaded this 1477-record tested image
+  and the card accepted it and streamed **[verified]**; the URL/zip layout and
+  hashes above remain **[reference]** as implemented by the references. Our
+  implementation should validate record lengths, checksums and EOF, and report
+  whether the image matches this tested hash.
 - The same macOS zip can be downloaded and unzipped on Linux, macOS and Windows, so
   a single extraction path works for all three platforms; no Mac or Elgato install is
   needed **[reference]** (the `hd60-linux` fetch script does exactly this on Linux).
@@ -272,8 +338,10 @@ the CLI works.
    - Build with normal POSIX toolchain on Linux first; verify init replay against a
      fake transport and firmware parser on synthetic records.
 2. **Cross-compile setup (commands for the user, not run by the agent)**
-   - On this Debian host, `gcc-mingw-w64-x86-64` is available in apt but not
-     installed; `pkg-config` and Rust are also absent. Suggested user commands:
+   - As of 2027-01-01 this Debian host has Rust 1.101 via rustup
+     (`~/.cargo/bin`, not always on non-interactive PATH), `pkg-config`, `clang`
+     and the `hd60-linux` build dependencies, but **mingw-w64 is not installed**.
+     Suggested user commands:
      ```sh
      sudo apt-get update
      sudo apt-get install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
@@ -315,6 +383,49 @@ the CLI works.
    - The agent cannot run Windows or see video. Provide exact `.exe` test commands
      and wait for the user's result. Host-only unit tests cover parsing, scrambler,
      init replay with fake transport and CLI argument logic.
+
+## Porting milestone 1 to Windows: Rust vs C
+
+Milestone 1 on Windows only needs to detect `0fd9:005c`, upload firmware on EP
+`0x01`, replay setup (in practice also the `hd60-linux` input detection and derived
+720p60 setup, because the baseline source is 720p60), and dump EP `0x82` MPEG-TS to
+a file.
+
+| Aspect | Reuse `hd60-linux` (Rust) | Reuse `hd60-macos` (C) |
+|---|---|---|
+| Core logic | `protocol.rs`, `firmware.rs`, `device.rs`, `input.rs`, fake-card tests | `device.c`, `hd60.c`, `init_seq.h` data (~2,300-op sequences) |
+| USB stack | Crate uses **nusb**, not libusb; would need a libusb transport (e.g. `rusb`/`libusb1-sys`) or accept nusb instead of the libusb+WinUSB requirement | Already libusb-1.0; links static libusb for WinUSB directly |
+| Linux-only baggage | PipeWire, v4l2loopback, systemd, FFmpeg decode and daemon code must be feature-gated or split into a portable crate before a Windows target builds | None; no FFmpeg/PipeWire dependency for raw dump |
+| Existing behaviour | Most complete: input detection, derived 720p60, firmware validation/extraction, recovery, host tests | Simple 1080p60 path; upstream raw 720p60/1080p30 traces fail replay; no input detection or extractor |
+| Cross-compile from Debian | `rustup target add x86_64-pc-windows-gnu` + mingw linker; still needs libusb or nusb Windows backend | `gcc-mingw-w64-x86-64` + static libusb build; one C codebase |
+| License | MIT (keep notice) | MIT (keep notice) |
+
+WinUSB setup (user, on Windows; untested by us): bind `0fd9:005c` to WinUSB once
+with Zadig (admin, select device, choose WinUSB, install) while Elgato software is
+closed; only one program can hold interface 0. No custom kernel driver or installer
+from us; document how to revert the driver. Windows-side runtime details remain
+**[guessed]** until the user tests them.
+
+Cross-compile from Debian (user runs the sudo/install steps):
+```sh
+sudo apt-get install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
+  make autoconf automake libtool pkg-config cmake
+# Build pinned libusb static for mingw:
+#   ./configure --host=x86_64-w64-mingw32 --enable-static --disable-shared --disable-udev
+# Link hd60.exe with libusb-1.0.a + libraries from libusb's .pc (likely setupapi),
+# -static for mingw runtime; verify with `file` (PE32+).
+```
+(For a Rust attempt you would additionally run `rustup target add
+x86_64-pc-windows-gnu`, which needs no sudo, then link with mingw-w64.)
+
+**Recommendation:** write the Windows M1 app in **C11 + libusb-1.0**. Start from
+`hd60-macos`'s small `device.c`/`hd60.c`/`init_seq.h` and port the needed pieces
+from `hd60-linux` (`protocol.rs`, `firmware.rs`, and minimal `input.rs`/derived
+720p60 setup). This directly satisfies libusb+WinUSB, keeps the executable small
+with no FFmpeg/PipeWire dependencies, and cross-compiles cleanly with mingw-w64.
+The Rust path is viable if we later want one language everywhere, but it means
+carving out a portable crate and swapping the USB layer anyway; it is more work
+for M1.
 
 ## First milestone (M1)
 
@@ -378,11 +489,15 @@ Out of scope for M1:
 - Reconnect/recovery loops after unplug (retry manually first; policy later).
 - B-frame/GOP research, experimental register overrides, HDCP (never).
 
+Baseline note: the verified source was 720p60; M1's scoped 1080p60-only path needs
+a 1080p source for its first test unless the `hd60-linux` input detection/derived
+720p60 setup is pulled in first (recommended for matching the baseline setup).
+
 ## Risks and open questions
 
-- Cross-compilation tooling is absent on this machine; first Windows build needs
-  the user to install mingw-w64 (commands above). No Wine/Windows environment here,
-  so runtime verification is entirely by the user.
+- mingw-w64 is not installed on this machine (as of 2027-01-01); first Windows
+  build needs the user to install it (commands above). No Wine/Windows environment
+  here, so runtime verification is entirely by the user.
 - WinUSB driver binding is a manual Windows prerequisite and can interfere with
   Elgato's software; document clearly and provide revert steps.
 - Windows behavior of libusb (enumeration, hotplug, timing of async cancellation,
@@ -391,8 +506,9 @@ Out of scope for M1:
   hash and allow user-supplied extracted images. Never commit the package.
 - Init sequence data is MIT-licensed in the references but originates from Elgato
   app traces; keep attribution notices and do not include raw traces.
-- Hardware tests must be driven by the user; every protocol claim stays
-  **[reference]** until we reproduce it.
+- Hardware tests are driven by the user. The 2027-01-01 baseline verified the
+  subset marked **[verified]**; all other claims stay **[reference]** or
+  **[guessed]** until reproduced.
 
 ## References
 
