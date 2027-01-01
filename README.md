@@ -9,8 +9,9 @@ Not for the HD60 S, HD60 S+, HD60 X or HD60 Pro — those are different devices.
 > reconfiguration from 1080p, streaming H.264 High 1280×720 59.94 + MP2 48 kHz
 > stereo, clean Ctrl+C, and a second run without replugging. Other paths remain
 > unverified; see [docs/PLAN.md](docs/PLAN.md) for protocol notes, claim labels
-> and the exact verified subset. Windows cross-compilation is not yet tested on
-> Windows.
+> and the exact verified subset. The Windows `hd60.exe` cross-build is implemented
+> (`make windows`) and statically links libusb, but Windows runtime behavior has
+> **not** been tested yet; see [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ## Goals
 
@@ -52,12 +53,16 @@ Not for the HD60 S, HD60 S+, HD60 X or HD60 Pro — those are different devices.
   input is another supported format, and re-measures every 2 s while streaming.
   `--param` is advanced: an invalid encoder value can make the card stop responding
   until it is replugged; power-cycle/replug if that happens.
+- Windows platform layer (`src/platform_win32.c`): `SetConsoleCtrlHandler` for
+  clean Ctrl+C handling, `%LOCALAPPDATA%` default paths, binary stdin/stdout mode
+  for pipes, and directory creation. `make windows` cross-compiles `hd60.exe`
+  statically with official libusb 1.0.30 (WinUSB backend).
 - Host tests (`make test`) use synthetic firmware records and a fake-card transport
   only; no real firmware bytes, captures or USB traces are in the repo.
 
 macOS shares the POSIX platform code but has not been built or tested here yet.
-Windows support (Win32 platform layer + libusb/WinUSB cross-build) is planned in
-[docs/PLAN.md](docs/PLAN.md) after the Linux hardware result.
+Windows runtime behavior (WinUSB enumeration, Ctrl+C, streaming, shutdown) is
+untested until the user runs the steps in [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ## Build and run on Linux
 
@@ -68,7 +73,13 @@ or modified by the agent.
 ```sh
 make            # builds ./hd60
 make test       # builds and runs the host-only fake-card tests
+make windows    # cross-builds ./hd60.exe (requires x86_64-w64-mingw32-gcc)
 ```
+
+`make windows` links official libusb 1.0.30 statically from
+`../hd60-refs/libusb-1.0.30` by default. The download/extract commands and Windows
+test procedure are in [docs/WINDOWS.md](docs/WINDOWS.md); the resulting `.exe`
+imports only Windows system DLLs and is untracked.
 
 ### Card permissions (one-time, user-run)
 
@@ -159,7 +170,9 @@ rewrites, firmware parsing/rejection/SHA/extraction, input timing/detection
 (including the 576p50 signature `0xb0c3`), boot/init/stop/shutdown replay and error
 steps, auto input reconfiguration (initial and periodic during streaming), clean
 Ctrl+C and sink-close shutdown, source-error handling, and source stop callbacks.
-Everything runs against synthetic data and a fake transport.
+Everything runs against synthetic data and a fake transport. The Windows platform
+code is compile-checked only by `make windows`; Windows runtime behavior still needs
+the user's test.
 
 ## Reference work and license
 
@@ -176,7 +189,9 @@ Both in turn credit
 groundwork. See [docs/PLAN.md](docs/PLAN.md) for details and
 [THIRD_PARTY/README.md](THIRD_PARTY/README.md) for the copied MIT license texts.
 `src/init_seq.c` is generated from the reference-derived sequence data and keeps
-its attribution header.
+its attribution header. The Windows build statically links the official libusb
+1.0.30 release (LGPL-2.1-or-later), downloaded outside this repository; libusb is
+not committed here.
 
 Not affiliated with or endorsed by Elgato or Corsair. "Elgato" and "Game Capture
 HD60" are trademarks of their respective owners.

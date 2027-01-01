@@ -58,6 +58,23 @@ uint64_t platform_now_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+void platform_set_binary_stdin(void)
+{
+}
+
+void platform_set_binary_stdout(void)
+{
+}
+
+const char *platform_access_hint(void)
+{
+#if defined(__APPLE__)
+    return "check that your user can access the HD60 and replug the card";
+#else
+    return "install udev/70-elgato-hd60.rules and replug the card";
+#endif
+}
+
 int platform_default_firmware_path(char *buf, size_t len)
 {
     const char *xdg = getenv("XDG_DATA_HOME");

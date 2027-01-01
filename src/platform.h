@@ -23,4 +23,12 @@ int platform_default_firmware_path(char *buf, size_t len);
 /* Creates parent directories for path as needed. Returns 0 on success. */
 int platform_make_parent_dirs(const char *path);
 
+/* Puts stdin/stdout into binary mode where the OS distinguishes text/binary
+ * (no-op on POSIX). */
+void platform_set_binary_stdin(void);
+void platform_set_binary_stdout(void);
+
+/* Guidance shown when the card cannot be opened because of permissions. */
+const char *platform_access_hint(void);
+
 #endif

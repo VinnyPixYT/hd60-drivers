@@ -30,14 +30,16 @@ static void usage(FILE *out)
             "\n"
             "  hd60 firmware extract <BeddoLibrary.dylib|image|-> [-o <hd60-bridge.bin>]\n"
             "      Validate/extract the HD60 bridge firmware. Default output:\n"
-            "      $XDG_DATA_HOME/hd60/hd60-bridge.bin (or ~/.local/share/hd60/...).\n"
+            "      Linux: $XDG_DATA_HOME/hd60/hd60-bridge.bin (or ~/.local/share/...);\n"
+            "      Windows: %%LOCALAPPDATA%%\\hd60\\hd60-bridge.bin.\n"
             "\n"
             "  hd60 capture [options]\n"
             "      Boot the card if needed, configure it, record its raw MPEG-TS stream to a\n"
             "      file, and shut it down cleanly on Ctrl+C.\n"
             "\n"
             "Capture options:\n"
-            "  --firmware <path>   Firmware image (default: ~/.local/share/hd60/hd60-bridge.bin)\n"
+            "  --firmware <path>   Firmware image (default: platform user-data path;\n"
+            "                      see `firmware extract` above)\n"
             "  -o, --output <file> Output .ts file (required)\n"
             "  --input <name>      auto (default), 1080p, 720p60, 720p50, or 576p50\n"
             "  --bitrate <kbps>    Average bitrate 1-40000 (default: Elgato's recorded value)\n"
@@ -96,6 +98,7 @@ static uint8_t *read_file(const char *path, size_t *out_len, int *io_error)
 
     *io_error = 0;
     if (strcmp(path, "-") == 0) {
+        platform_set_binary_stdin();
         return read_all(stdin, out_len, io_error);
     }
     file = fopen(path, "rb");
@@ -118,6 +121,7 @@ static int write_file(const char *path, const uint8_t *data, size_t len)
     int ok = 1;
 
     if (strcmp(path, "-") == 0) {
+        platform_set_binary_stdout();
         if (fwrite(data, 1, len, stdout) != len || fflush(stdout) != 0) {
             return -1;
         }

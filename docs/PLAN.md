@@ -5,8 +5,10 @@ passed host-only fake-card tests and Linux hardware tests on 2027-01-01 with a
 720p60 source. Only the behavior recorded under
 [Milestone 1 Linux hardware validation](#milestone-1-linux-hardware-validation-2027-01-01)
 is **[verified]**; all other paths remain unverified. Windows cross-compilation is
-not yet built or tested here. See
-[Milestone 1 implementation status](#milestone-1-implementation-status-2027-01-01).
+implemented (`make windows` produces a statically linked `hd60.exe`), but it has
+**not** been run on Windows. See
+[Milestone 1 implementation status](#milestone-1-implementation-status-2027-01-01)
+and [docs/WINDOWS.md](WINDOWS.md).
 
 Target device: the **original Elgato Game Capture HD60**, USB `0fd9:005c`.
 This is not the HD60 S, HD60 S+, HD60 X or HD60 Pro; those are different devices
@@ -339,12 +341,12 @@ OS-specific layers:
 |---|---|---|---|
 | USB access | libusb via usbfs; needs a udev rule (or root) for non-root access | libusb via IOKit; no kext/driver install; Homebrew `libusb` | libusb **WinUSB backend**; the device must be bound to WinUSB first (e.g. Zadig). Not usable with no driver bound. |
 | Permissions/install | user installs udev rule `70-elgato-hd60.rules` (we give the command, never run sudo) | user installs `libusb`; app bundle needs sandbox entitlements if sandboxed | user binds WinUSB once (admin action in Zadig); our app needs no installer and no kernel driver |
-| Console/process | POSIX signals (`SIGINT`/`SIGTERM`), `isatty`, binary stdout is default | same POSIX model | `SetConsoleCtrlHandler` for Ctrl+C; `_setmode(_O_BINARY)` for piped stdout; `wmain`/wide paths for Unicode; own argument parser |
-| Paths | `~/.local/share/hd60/` or repo `firmware/` | same / app support dir | `%LOCALAPPDATA%\hd60\` or next to `hd60.exe`; also `--firmware PATH` |
+| Console/process | POSIX signals (`SIGINT`/`SIGTERM`), `isatty`, binary stdout is default | same POSIX model | `SetConsoleCtrlHandler` for Ctrl+C; `_setmode(_O_BINARY)` for piped stdin/stdout; ANSI paths/args for now (wide/Unicode paths later) |
+| Paths | `~/.local/share/hd60/` or repo `firmware/` | same / app support dir | `%LOCALAPPDATA%\hd60\`; also `--firmware PATH` and `-o PATH` |
 | Event loop | libusb `handle_events` | same | same libusb API; poll for replug rather than relying on platform hotplug behavior (design choice) |
 | Publishing capture | `hd60-linux` uses v4l2loopback + PipeWire; optional later | OBS plug-in / CoreMediaIO extension (needs paid signing for system extension) | no portable userspace virtual camera; use file/UDP to OBS Media Source or VLC; preview later via Media Foundation or FFmpeg |
 | Decode/preview | `hd60-linux` uses FFmpeg + PipeWire | OBS plugin uses OBS's FFmpeg | portable app can start without decode (record/UDP); native preview via Windows Media Foundation H.264 decoder is **[guessed]** for MP2 audio (may need FFmpeg for audio) |
-| Build | gcc/clang + libusb-1.0 dev | clang + Homebrew libusb | x86_64-w64-mingw32-gcc + static libusb built for mingw-w64 |
+| Build | gcc/clang + libusb-1.0 dev | clang + Homebrew libusb | x86_64-w64-mingw32-gcc + official static libusb 1.0.30 (WinUSB) |
 
 Design consequences:
 - Use C11 + libusb-1.0 for the portable core (matches `hd60-macos`, avoids Rust +
@@ -386,52 +388,52 @@ the CLI works.
    - Create a portable C core with the protocol/init/firmware/stream logic.
    - Build with normal POSIX toolchain on Linux first; verify init replay against a
      fake transport and firmware parser on synthetic records.
-2. **Cross-compile setup (commands for the user, not run by the agent)**
-   - As of 2027-01-01 this Debian host has Rust 1.101 via rustup
-     (`~/.cargo/bin`, not always on non-interactive PATH), `pkg-config`, `clang`
-     and the `hd60-linux` build dependencies, but **mingw-w64 is not installed**.
-     Suggested user commands:
-     ```sh
-     sudo apt-get update
-     sudo apt-get install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
-       make autoconf automake libtool pkg-config cmake
-     ```
-   - Build a pinned libusb release for the mingw target as a static library
-     (`--host=x86_64-w64-mingw32 --enable-static --disable-shared`, or CMake
-     toolchain), install into an untracked sysroot.
-   - Add Makefile targets: native host build and `windows` cross-build. Link libusb
-     statically plus the libs its `.pc`/CMake package lists (likely `setupapi` and
-     standard Windows import libs); use `-static` for libgcc/winpthread if needed so
-     the result is a standalone `.exe`. Verify with `file` (PE32+). Note: whether
-     any extra DLL/runtime is pulled in is **[guessed]** until the first build.
+2. **Cross-compile setup (implemented 2027-01-01)**
+   - mingw-w64 is installed (`x86_64-w64-mingw32-gcc` 14-win32, binutils 2.44).
+   - Official libusb 1.0.30 Windows binaries were downloaded outside the repo to
+     `/media/vin/AIO/Projects/hd60-refs/libusb-1.0.30` (archive SHA-256
+     `7fb1dfec805b97983763d7d0ae244320da12add1003d4249c96cc4d586398c79`), using
+     `include/libusb.h` and `MinGW64/static/libusb-1.0.a`.
+   - `make windows` cross-builds `hd60.exe` with `-static`; `WIN_LIBUSB_DIR` can
+     point to another extracted official libusb archive. `file` reports PE32+
+     x86-64 console; `objdump -p` imports only `KERNEL32.dll` and `msvcrt.dll`
+     (libusb is embedded statically). No `.exe`/library is committed.
 3. **Windows runtime prerequisites (user does these on Windows)**
    - Plug in the card. That the card is non-UVC and needs WinUSB is
      **[reference]**; the exact default Windows driver/device-manager behavior
      before WinUSB is bound is **[guessed]**.
-   - Bind WinUSB to `0fd9:005c` using Zadig (select the HD60, choose WinUSB,
-     install). This is a one-time admin action on the user's machine. Close Elgato's
-     Game Capture HD software first; only one program can claim the interface.
-     Document how to revert (uninstall/replace driver via Device Manager/Zadig).
+   - Bind WinUSB to `0fd9:005c` using Zadig (select only that USB ID, choose
+     WinUSB, install), and revert it via Device Manager; full steps and warnings are
+     in [docs/WINDOWS.md](WINDOWS.md). This is a one-time admin action on the
+     user's machine. Close Elgato's Game Capture HD software first; only one program
+     can claim the interface.
    - Quit any Elgato software; do not run it alongside this app.
 4. **App behavior**
-   - Planned M1 CLI:
+   - M1 CLI implemented with the same commands/options as Linux:
      ```text
      hd60.exe detect
-     hd60.exe firmware extract BeddoLibrary.dylib -o hd60-bridge.bin
-     hd60.exe capture --firmware hd60-bridge.bin -o capture.ts
+     hd60.exe firmware extract BeddoLibrary.dylib [-o hd60-bridge.bin]
+     hd60.exe capture [--firmware hd60-bridge.bin] -o capture.ts
      ```
-     Final option names will be settled in M1; defaults: firmware next to the exe
-     or `%LOCALAPPDATA%\hd60\hd60-bridge.bin`, 1080p60, Elgato's ~40 Mbit/s bitrate.
-   - `detect` is read-only (no firmware upload); `capture` boots if needed, replays
-     1080p60, records the raw MPEG-TS stream, and on Ctrl+C runs the clean shutdown.
+     Default firmware path: `%LOCALAPPDATA%\hd60\hd60-bridge.bin`; default input
+     is `auto` (initial 1080p setup, HDMI measurement, derived 720p60 setup,
+     periodic rechecks), matching the Linux binary.
+   - Win32 platform code (`src/platform_win32.c`) installs a
+     `SetConsoleCtrlHandler` Ctrl+C/Break/Close handler, uses `Sleep` and
+     `GetTickCount64`, puts stdin/stdout in binary mode for pipe output/input, and
+     creates parent directories for the default firmware path.
+   - `detect` is read-only (no firmware upload); `capture` boots if needed, sets up,
+     records the raw MPEG-TS stream, and on Ctrl+C runs the clean shutdown.
    - Later Windows additions: UDP stream to OBS/VLC, optional preview window (Media
-     Foundation H.264 or optional FFmpeg), bitrate/mode options, input detection.
+     Foundation H.264 or optional FFmpeg), wide/Unicode paths.
    - No kernel-mode virtual camera in the portable app (requires signing); OBS/VLC
      can consume the `.ts` file or UDP stream instead.
 5. **Testing**
-   - The agent cannot run Windows or see video. Provide exact `.exe` test commands
-     and wait for the user's result. Host-only unit tests cover parsing, scrambler,
-     init replay with fake transport and CLI argument logic.
+   - The agent cannot run Windows hardware tests or see video; the Windows build
+     is compile-checked only. [docs/WINDOWS.md](WINDOWS.md) gives exact Zadig,
+     firmware-copy and `.exe` test commands (`detect`, capture twice without
+     replugging, ffprobe, binary stdout extraction). Windows runtime behavior
+     remains **[guessed]** until the user reports results.
 
 ## Porting milestone 1 to Windows: Rust vs C
 
@@ -455,17 +457,17 @@ closed; only one program can hold interface 0. No custom kernel driver or instal
 from us; document how to revert the driver. Windows-side runtime details remain
 **[guessed]** until the user tests them.
 
-Cross-compile from Debian (user runs the sudo/install steps):
+Actual cross-build (2027-01-01; no sudo/install needed on the current host):
 ```sh
-sudo apt-get install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
-  make autoconf automake libtool pkg-config cmake
-# Build pinned libusb static for mingw:
-#   ./configure --host=x86_64-w64-mingw32 --enable-static --disable-shared --disable-udev
-# Link hd60.exe with libusb-1.0.a + libraries from libusb's .pc (likely setupapi),
-# -static for mingw runtime; verify with `file` (PE32+).
+cd /media/vin/AIO/Projects/hd60-refs
+curl -fLO https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.7z
+sha256sum libusb-1.0.30.7z  # 7fb1dfec805b97983763d7d0ae244320da12add1003d4249c96cc4d586398c79
+mkdir -p libusb-1.0.30
+7z x -y -olibusb-1.0.30 libusb-1.0.30.7z include MinGW64/static
+cd ../hd60-drivers
+make windows
 ```
-(For a Rust attempt you would additionally run `rustup target add
-x86_64-pc-windows-gnu`, which needs no sudo, then link with mingw-w64.)
+(The historical alternative in Rust was not taken.)
 
 **Recommendation:** write the Windows M1 app in **C11 + libusb-1.0**. Start from
 `hd60-macos`'s small `device.c`/`hd60.c`/`init_seq.h` and port the needed pieces
@@ -499,8 +501,10 @@ all other behavior is still unverified.
   timing and detection (initial and every 2 s during streaming); 8 in-flight
   16 KB async bulk-IN transfers; Ctrl+C/SIGTERM stop; stop sequence and
   processor-off handshake; errors report libusb name and init step.
-- `Makefile` builds `./hd60` natively on Linux and runs `make test`; `udev/`
-  contains the reference udev rule; `THIRD_PARTY/` contains both MIT notices.
+- `Makefile` builds `./hd60` natively on Linux, runs `make test`, and cross-builds
+  `hd60.exe` with `make windows`; `udev/` contains the reference udev rule;
+  `THIRD_PARTY/` contains both MIT notices; `docs/WINDOWS.md` covers WinUSB
+  setup/revert, firmware copy and Windows test commands.
 - `tests/` cover firmware parsing/extraction/hash, I²C framing, encoder
   scrambling/bitrate, init table shape and replay, boot/poll/shutdown fakes,
   input detection/overrides, session stop/sink-close/source-error paths, and
@@ -512,9 +516,13 @@ Status of verification and remaining work:
   720p60 detection/reconfiguration from 1080p, streaming, clean Ctrl+C shutdown,
   and a second run without replugging. Other Linux paths were not exercised and
   stay unverified.
-- Windows cross-compilation is being added next; Windows runtime behavior remains
-  **[guessed]** until the user tests `hd60.exe` with WinUSB. macOS build/hardware
-  test is still not done.
+- Windows cross-compilation is implemented: `make windows` builds `hd60.exe`
+  statically with libusb 1.0.30 (Win32 platform layer: Ctrl+C via
+  `SetConsoleCtrlHandler`, binary stdin/stdout mode, `%LOCALAPPDATA%` firmware path).
+  The PE32+ binary imports only `KERNEL32.dll` and `msvcrt.dll`; it has not been run
+  on Windows, so all Windows runtime behavior remains **[guessed]**. Test steps are
+  in [docs/WINDOWS.md](WINDOWS.md).
+- macOS build/hardware test is still not done.
 
 In scope:
 1. Repo build skeleton and portable core in C11 + libusb, platform layer for
@@ -562,9 +570,10 @@ video):
     sources still produce a valid black stream; that is expected.
 - On macOS (after user installs libusb/pkconfig via Homebrew): same commands work
   without a kext (not built/tested yet).
-- On Windows (after user binds WinUSB with Zadig and reports results): `hd60.exe
-  detect`, firmware extraction and `capture.ts` recording work; user confirms with
-  `ffprobe`, VLC or OBS (deferred until Linux result).
+- On Windows (after user binds WinUSB with Zadig and reports results per
+  `docs/WINDOWS.md`): `hd60.exe detect`, firmware extraction (including binary
+  stdout mode), clean Ctrl+C capture, and a second run without replugging work;
+  user confirms picture/sound with `ffprobe`, VLC or OBS. Not tested yet.
 - No firmware, Elgato binaries/installers, decompiled code or traces in Git history.
 - No flash-writing commands exist in the code; only reference-documented sequences
   are replayed.
@@ -586,9 +595,8 @@ Baseline note: the verified source was 720p60, so M1 now includes the
 
 ## Risks and open questions
 
-- mingw-w64 is not installed on this machine (as of 2027-01-01); first Windows
-  build needs the user to install it (commands above). No Wine/Windows environment
-  here, so runtime verification is entirely by the user.
+- mingw-w64 is installed and `hd60.exe` cross-builds, but no Windows runtime test
+  has been done; Windows behavior is entirely to be verified by the user.
 - WinUSB driver binding is a manual Windows prerequisite and can interfere with
   Elgato's software; document clearly and provide revert steps.
 - Windows behavior of libusb (enumeration, hotplug, timing of async cancellation,
@@ -597,9 +605,9 @@ Baseline note: the verified source was 720p60, so M1 now includes the
   hash and allow user-supplied extracted images. Never commit the package.
 - Init sequence data is MIT-licensed in the references but originates from Elgato
   app traces; keep attribution notices and do not include raw traces.
-- Hardware tests are driven by the user. The 2027-01-01 baseline verified the
-  subset marked **[verified]**; all other claims stay **[reference]** or
-  **[guessed]** until reproduced.
+- Hardware tests are driven by the user. Linux tests on 2027-01-01 verified the
+  subsets marked **[verified]** (reference baseline and our M1 binary); all other
+  claims, including Windows, stay **[reference]** or **[guessed]** until reproduced.
 
 ## References
 
@@ -609,6 +617,9 @@ Baseline note: the verified source was 720p60, so M1 now includes the
   `967d9fa7381c83743c4d25924741292778f493900b24177f590cb159db531c8f`, MIT.
 - `elgato-gchd`: https://github.com/tolga9009/elgato-gchd — MIT, credited by both
   references for register groundwork and the processor-off handshake.
+- libusb 1.0.30 (LGPL-2.1-or-later): official Windows binary release
+  <https://github.com/libusb/libusb/releases/tag/v1.0.30>, downloaded outside the
+  repo for the static Windows cross-build; not committed.
 - Local study clones (outside this repo):
   `/media/vin/AIO/Projects/hd60-refs/hd60-macos`,
   `/media/vin/AIO/Projects/hd60-refs/hd60-linux`.

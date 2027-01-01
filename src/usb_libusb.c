@@ -391,7 +391,7 @@ int hd60_usb_detect_report(void)
     if (rc < 0) {
         printf("USB access: libusb_open failed (%s)\n", libusb_name(rc));
         if (rc == LIBUSB_ERROR_ACCESS) {
-            printf("  install the udev rule for 0fd9:005c and replug the card\n");
+            printf("  %s\n", platform_access_hint());
         }
         failed = 1;
     } else {
@@ -746,7 +746,7 @@ static int stream_next(hd60_libusb_stream *s, int timeout_ms,
                 return 0;
             }
             tv.tv_sec = (time_t)(remaining / 1000u);
-            tv.tv_usec = (suseconds_t)((remaining % 1000u) * 1000u);
+            tv.tv_usec = (long)((remaining % 1000u) * 1000u);
             rc = libusb_handle_events_timeout_completed(s->ctx, &tv, &completed);
             polled = 1;
             if (rc == LIBUSB_ERROR_INTERRUPTED) {

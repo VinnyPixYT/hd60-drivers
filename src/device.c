@@ -85,12 +85,11 @@ void hd60_device_error_text(const hd60_device_error *err, char *buf, size_t len)
         break;
     case HD60_DEV_ACCESS:
         if (err->detail[0] != '\0') {
-            snprintf(buf, len,
-                     "no permission to use the HD60 (%s); install udev/70-elgato-hd60.rules and replug the card",
-                     err->detail);
+            snprintf(buf, len, "no permission to use the HD60 (%s); %s",
+                     err->detail, platform_access_hint());
         } else {
-            snprintf(buf, len,
-                     "no permission to use the HD60; install udev/70-elgato-hd60.rules and replug the card");
+            snprintf(buf, len, "no permission to use the HD60; %s",
+                     platform_access_hint());
         }
         break;
     case HD60_DEV_BUSY:
