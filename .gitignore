@@ -1,6 +1,7 @@
 # Build output and compiled binaries
 /build/
 /dist/
+/hd60
 *.o
 *.a
 *.so

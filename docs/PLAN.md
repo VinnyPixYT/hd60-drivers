@@ -1,8 +1,10 @@
 # HD60 driver plan
 
-Status: planning only. This repository currently contains no driver code. The
-reference Linux driver (`hd60-linux`) was baseline-tested on our card on
-2027-01-01; see [Baseline hardware validation](#baseline-hardware-validation-2027-01-01).
+Status: Linux milestone 1 is implemented in C11 + libusb and passes host-only
+tests with a synthetic fake card (2027-01-01). Our own binary has **not** yet been
+verified on the real card; the baseline below used the reference `hd60-linux`
+driver. Windows cross-compilation is deferred until the user reports the Linux
+hardware result. See [Milestone 1 implementation status](#milestone-1-implementation-status-2027-01-01).
 
 Target device: the **original Elgato Game Capture HD60**, USB `0fd9:005c`.
 This is not the HD60 S, HD60 S+, HD60 X or HD60 Pro; those are different devices
@@ -237,10 +239,14 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
 - `hd60-linux` rewrites input timing registers for 720p/576p inputs and uses the
   720p output setup **[reference]**. Baseline verified receiver measurement and
   reconfiguration from the initial 1080p setup to a 720p60 input worked on our
-  source **[verified]**. Milestone 1 as scoped is still 1080p60-only; porting this
-  input detection is required to reproduce the baseline 720p60 capture with our
-  own code. Elgato's sequences only set the encoder for 1080p input; other inputs
-  are black or cropped without this logic **[reference]**.
+  source **[verified for the reference driver]**. Our M1 port includes this logic
+  (initial and 2 s periodic checks) to reproduce the baseline 720p60 capture with
+  our own code; our implementation itself is not yet hardware-verified. Elgato's
+  sequences only set the encoder for 1080p input; other inputs are black or
+  cropped without this logic **[reference]**.
+- Note: `hd60-linux/src/input.rs` has `0xb0c1` in `detect()`, while its protocol
+  docs and tests expect `0xb0c3` for 576p50 **[reference]**. Our port uses
+  `0xb0c3` and has a host unit test for it; 576p50 on hardware is unverified.
 
 ## Firmware acquisition and validation
 
@@ -313,7 +319,7 @@ Design consequences:
 | `hd60-macos` | `src/init_seq.h` (stop + 1080p60/720p60/1080p30) | MIT (Filipe Brito Ferreira) | Reuse 1080p60 + stop data in M1 with license notice; derived modes later from `hd60-linux`'s generator, not the failing traced 720p/1080p30 arrays. |
 | `hd60-macos` | `tools/extract-firmware.py`, `tools/decode-params.py`, `tools/gen-replay.py` | MIT | Reimplement extraction/validation in the portable app; use decoding/trace notes for docs and tests. |
 | `hd60-linux` | `src/firmware.rs`, `src/protocol.rs` | MIT (adorabledev) | Port constants, record parser, dylib extractor, scrambling and bitrate formulas to C; keep notice. |
-| `hd60-linux` | `src/input.rs`, `tools/gen_init_seq.py` | MIT (adorabledev) | Later milestone: input format detection/timing overrides and derived mode generation. |
+| `hd60-linux` | `src/input.rs`, `tools/gen_init_seq.py` | MIT (adorabledev) | Reused in M1 to reproduce the 720p60 baseline: input format detection/timing overrides, derived 720p60 sequence generation and periodic input rechecks. |
 | `hd60-linux` | `src/fake.rs`, `tests/` | MIT (adorabledev) | Adopt the "fake card behind a transport interface" test pattern for host-only unit tests. |
 | `hd60-linux` | `udev/70-elgato-hd60.rules`, `scripts/fetch-firmware.sh` | MIT | Copy rule; reuse URL/zip hash and extraction flow (documented commands, no auto-install). |
 | `hd60-linux` | `docs/protocol.md`, `docs/hardware-notes.md` | MIT | Source of protocol/hardware facts marked **[reference]**; re-verify on our own hardware before marking **[verified]**. |
@@ -432,6 +438,38 @@ for M1.
 **Goal:** detect the card, upload firmware, and dump the H.264 (MPEG-TS) stream to a
 file on Linux, macOS and Windows (cross-compiled).
 
+### Milestone 1 implementation status (2027-01-01)
+
+Implemented in this repository and verified only by host tests with synthetic
+records/fake transport (all new behavior stays **[reference]**/unverified until the
+user reports hardware results):
+
+- `src/cli.c` + `src/usb_libusb.c`: `hd60 detect`, `hd60 firmware extract`,
+  `hd60 capture` with default firmware path, file output, `--input`,
+  `--bitrate`, advanced `--param` and `-v`.
+- Portable core (`src/protocol.c`, `src/firmware.c`, `src/device.c`,
+  `src/input.c`, `src/session.c`, `src/init_seq.c`, `src/sha256.c`,
+  `src/transport.c`, `src/platform_posix.c`):
+  firmware validation/extraction and tested-SHA check; boot upload and start;
+  1080p60/derived 720p60 init replay; bitrate/parameter rewrites; HDMI input
+  timing and detection (initial and every 2 s during streaming); 8 in-flight
+  16 KB async bulk-IN transfers; Ctrl+C/SIGTERM stop; stop sequence and
+  processor-off handshake; errors report libusb name and init step.
+- `Makefile` builds `./hd60` natively on Linux and runs `make test`; `udev/`
+  contains the reference udev rule; `THIRD_PARTY/` contains both MIT notices.
+- `tests/` cover firmware parsing/extraction/hash, I²C framing, encoder
+  scrambling/bitrate, init table shape and replay, boot/poll/shutdown fakes,
+  input detection/overrides, session stop/sink-close/source-error paths, and
+  initial/periodic auto input reconfiguration.
+
+Not done/blocked here:
+
+- Linux hardware verification by the user (`./hd60 detect` and `./hd60 capture`
+  with the 720p60 source, two runs without replugging, `ffprobe` check). The agent
+  cannot see video or perform hardware tests; no claim above is **[verified]** yet.
+- macOS build/hardware test and Windows cross-build (mingw-w64 is not installed);
+  both wait for the Linux hardware result.
+
 In scope:
 1. Repo build skeleton and portable core in C11 + libusb, platform layer for
    POSIX and Win32 minimal APIs.
@@ -452,6 +490,9 @@ In scope:
 7. Host-only unit tests with a fake transport: firmware parser/extractor, I²C
    framing, parameter encode/decode, init replay loop behavior; no real hardware
    data in tests.
+8. Pulled in during M1 to match the baseline 720p60 source: HDMI input detection
+   and timing overrides, derived 720p60 setup, and periodic input rechecks while
+   streaming (from `hd60-linux`); advanced `--param`/`--bitrate` encoder rewrites.
 
 Deliverables:
 - `hd60` Unix binary and `hd60.exe` Windows cross-compiled binary (build outputs
@@ -465,17 +506,19 @@ Acceptance criteria (user-verified, since the agent has no card and cannot see
 video):
 - On Linux (after user installs libusb dev and the udev rule):
   - `./hd60 detect` finds `0fd9:005c` and reports endpoint/interface and boot state.
-  - `./hd60 capture --firmware firmware/hd60-bridge.bin -o capture.ts` runs, Ctrl+C
-    exits cleanly, and a second run works without replugging.
+  - `./hd60 capture --firmware ~/.local/share/hd60/hd60-bridge.bin -o capture.ts`
+    runs with the 720p60 source (the baseline source), Ctrl+C exits cleanly, and a
+    second run works without replugging.
   - `ffprobe -v error -show_streams capture.ts` (or VLC/OBS) shows H.264 High,
-    1920×1080 at 59.94 fps (plus MPEG-2 audio 48 kHz stereo), and the file grows at
-    roughly 5 MB/s (about 270–300 MB/min at ~40 Mbit/s). HDCP-protected sources
-    still produce a valid black stream; that is expected.
+    1280×720 at 59.94 fps plus MPEG-1 Layer II audio 48 kHz stereo for that 720p60
+    source (a 1080p source should show 1920×1080 at 59.94 fps), and the file grows
+    at roughly the reference rate (~12 MB per 10 s in the baseline). HDCP-protected
+    sources still produce a valid black stream; that is expected.
 - On macOS (after user installs libusb/pkconfig via Homebrew): same commands work
-  without a kext.
+  without a kext (not built/tested yet).
 - On Windows (after user binds WinUSB with Zadig and reports results): `hd60.exe
   detect`, firmware extraction and `capture.ts` recording work; user confirms with
-  `ffprobe`, VLC or OBS.
+  `ffprobe`, VLC or OBS (deferred until Linux result).
 - No firmware, Elgato binaries/installers, decompiled code or traces in Git history.
 - No flash-writing commands exist in the code; only reference-documented sequences
   are replayed.
@@ -485,13 +528,15 @@ video):
 Out of scope for M1:
 - GUI/preview, virtual camera, OBS plug-in, macOS camera extension.
 - Video/audio decoding, audio extraction, remuxing.
-- Automatic HDMI input detection, 720p/576p timing support, 720p60/1080p30 modes.
+- 1080p30 output mode and 480p/1080i inputs (input detection/timing for the
+  baseline 720p60/720p50/576p50 inputs is now included).
 - Reconnect/recovery loops after unplug (retry manually first; policy later).
-- B-frame/GOP research, experimental register overrides, HDCP (never).
+- B-frame/GOP research, HDCP (never); `--param` is only an advanced pass-through
+  to documented encoder registers and remains unverified.
 
-Baseline note: the verified source was 720p60; M1's scoped 1080p60-only path needs
-a 1080p source for its first test unless the `hd60-linux` input detection/derived
-720p60 setup is pulled in first (recommended for matching the baseline setup).
+Baseline note: the verified source was 720p60, so M1 now includes the
+`hd60-linux` input detection and derived 720p60 setup rather than requiring a
+1080p source for the first hardware test.
 
 ## Risks and open questions
 
