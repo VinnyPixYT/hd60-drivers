@@ -160,3 +160,119 @@ int platform_make_parent_dirs(const char *path)
     }
     return 0;
 }
+
+struct platform_mutex {
+    CRITICAL_SECTION cs;
+};
+
+struct platform_cond {
+    CONDITION_VARIABLE cv;
+};
+
+struct platform_thread {
+    HANDLE handle;
+    void (*entry)(void *);
+    void *arg;
+};
+
+platform_mutex *platform_mutex_create(void)
+{
+    platform_mutex *mutex = malloc(sizeof(*mutex));
+
+    if (mutex == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    InitializeCriticalSection(&mutex->cs);
+    return mutex;
+}
+
+void platform_mutex_destroy(platform_mutex *mutex)
+{
+    if (mutex == NULL) {
+        return;
+    }
+    DeleteCriticalSection(&mutex->cs);
+    free(mutex);
+}
+
+void platform_mutex_lock(platform_mutex *mutex)
+{
+    EnterCriticalSection(&mutex->cs);
+}
+
+void platform_mutex_unlock(platform_mutex *mutex)
+{
+    LeaveCriticalSection(&mutex->cs);
+}
+
+platform_cond *platform_cond_create(void)
+{
+    platform_cond *cond = malloc(sizeof(*cond));
+
+    if (cond == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    InitializeConditionVariable(&cond->cv);
+    return cond;
+}
+
+void platform_cond_destroy(platform_cond *cond)
+{
+    free(cond);
+}
+
+void platform_cond_wait(platform_cond *cond, platform_mutex *mutex)
+{
+    (void)SleepConditionVariableCS(&cond->cv, &mutex->cs, INFINITE);
+}
+
+void platform_cond_signal(platform_cond *cond)
+{
+    WakeConditionVariable(&cond->cv);
+}
+
+void platform_cond_broadcast(platform_cond *cond)
+{
+    WakeAllConditionVariable(&cond->cv);
+}
+
+static DWORD WINAPI thread_trampoline(LPVOID arg)
+{
+    platform_thread *thread = arg;
+
+    thread->entry(thread->arg);
+    return 0;
+}
+
+int platform_thread_start(platform_thread **thread_out,
+                          void (*entry)(void *), void *arg)
+{
+    platform_thread *thread = malloc(sizeof(*thread));
+
+    if (thread == NULL) {
+        errno = ENOMEM;
+        return -1;
+    }
+    thread->entry = entry;
+    thread->arg = arg;
+    thread->handle = CreateThread(NULL, 0, thread_trampoline, thread, 0, NULL);
+    if (thread->handle == NULL) {
+        errno = EIO;
+        free(thread);
+        return -1;
+    }
+    *thread_out = thread;
+    return 0;
+}
+
+void platform_thread_join(platform_thread *thread)
+{
+    if (thread == NULL) {
+        return;
+    }
+    (void)WaitForSingleObject(thread->handle, INFINITE);
+    (void)CloseHandle(thread->handle);
+    free(thread);
+}

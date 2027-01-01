@@ -25,8 +25,16 @@ int hd60_usb_detect_report(void);
 
 typedef struct hd60_libusb_stream hd60_libusb_stream;
 
+typedef struct {
+    uint64_t failed_transfers;
+    uint64_t short_transfers;
+    uint64_t max_event_gap_ms;
+} hd60_libusb_stream_stats;
+
 hd60_libusb_stream *hd60_libusb_stream_new(hd60_libusb *u);
 void hd60_libusb_stream_free(hd60_libusb_stream *s);
 void hd60_libusb_stream_source(hd60_libusb_stream *s, hd60_ts_source *out);
+void hd60_libusb_stream_get_stats(const hd60_libusb_stream *s,
+                                  hd60_libusb_stream_stats *out);
 
 #endif

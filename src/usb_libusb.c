@@ -9,7 +9,7 @@
 #include <sys/time.h>
 
 #define USB_TIMEOUT_MS 1000u
-#define TS_TRANSFERS 8
+#define TS_TRANSFERS 64
 #define TS_TRANSFER_LEN (16u * 1024u)
 
 static hd60_usb_status map_libusb_status(int code)
@@ -451,6 +451,11 @@ struct hd60_libusb_stream {
     int q_tail;
     int q_count;
     uint8_t out[TS_TRANSFER_LEN];
+    uint64_t failed_transfers;
+    uint64_t short_transfers;
+    uint64_t max_event_gap_ms;
+    uint64_t last_event_end_ms;
+    int have_event_end;
 };
 
 static void LIBUSB_CALL ts_callback(struct libusb_transfer *t);
@@ -509,7 +514,11 @@ static void LIBUSB_CALL ts_callback(struct libusb_transfer *t)
         }
     }
     if (t->status == LIBUSB_TRANSFER_COMPLETED) {
+        if ((int)t->actual_length < (int)TS_TRANSFER_LEN) {
+            s->short_transfers++;
+        }
         if (s->q_count >= TS_TRANSFERS) {
+            s->failed_transfers++;
             stream_set_failure(s, HD60_USB_IO, 0,
                                "bulk IN completion queue overflow");
             return;
@@ -524,6 +533,7 @@ static void LIBUSB_CALL ts_callback(struct libusb_transfer *t)
         int code = 0;
         char detail[160];
 
+        s->failed_transfers++;
         if (t->status == LIBUSB_TRANSFER_STALL) {
             us = HD60_USB_STALL;
             code = LIBUSB_ERROR_PIPE;
@@ -586,6 +596,25 @@ static int stream_submit_slot(hd60_libusb_stream *s, int idx)
     return 0;
 }
 
+static void event_handling_started(hd60_libusb_stream *s)
+{
+    uint64_t now = platform_now_ms();
+
+    if (s->have_event_end) {
+        uint64_t gap = now >= s->last_event_end_ms ? now - s->last_event_end_ms : 0;
+
+        if (gap > s->max_event_gap_ms) {
+            s->max_event_gap_ms = gap;
+        }
+    }
+}
+
+static void event_handling_finished(hd60_libusb_stream *s)
+{
+    s->last_event_end_ms = platform_now_ms();
+    s->have_event_end = 1;
+}
+
 static void stream_cancel(hd60_libusb_stream *s)
 {
     uint64_t deadline;
@@ -613,6 +642,8 @@ static void stream_cancel(hd60_libusb_stream *s)
         }
         tv.tv_sec = 0;
         tv.tv_usec = 10000;
+        /* Do not update max_event_gap_ms here: cancelling transfer slots at
+         * shutdown can be slow and is not streaming event-loop starvation. */
         rc = libusb_handle_events_timeout_completed(s->ctx, &tv, &completed);
         if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED) {
             break;
@@ -747,7 +778,9 @@ static int stream_next(hd60_libusb_stream *s, int timeout_ms,
             }
             tv.tv_sec = (time_t)(remaining / 1000u);
             tv.tv_usec = (long)((remaining % 1000u) * 1000u);
+            event_handling_started(s);
             rc = libusb_handle_events_timeout_completed(s->ctx, &tv, &completed);
+            event_handling_finished(s);
             polled = 1;
             if (rc == LIBUSB_ERROR_INTERRUPTED) {
                 /* A signal arrived: return so the caller can observe its stop flag. */
@@ -783,4 +816,19 @@ void hd60_libusb_stream_source(hd60_libusb_stream *s, hd60_ts_source *out)
     out->ctx = s;
     out->next = stream_next_cb;
     out->stop = stream_stop_cb;
+}
+
+void hd60_libusb_stream_get_stats(const hd60_libusb_stream *s,
+                                  hd60_libusb_stream_stats *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (s == NULL) {
+        return;
+    }
+    out->failed_transfers = s->failed_transfers;
+    out->short_transfers = s->short_transfers;
+    out->max_event_gap_ms = s->max_event_gap_ms;
 }

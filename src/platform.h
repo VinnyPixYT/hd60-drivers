@@ -31,4 +31,25 @@ void platform_set_binary_stdout(void);
 /* Guidance shown when the card cannot be opened because of permissions. */
 const char *platform_access_hint(void);
 
+/* Minimal mutex/condition-variable/thread primitives for worker threads.
+ * POSIX uses pthreads; Win32 uses native critical sections and threads. */
+typedef struct platform_mutex platform_mutex;
+typedef struct platform_cond platform_cond;
+typedef struct platform_thread platform_thread;
+
+platform_mutex *platform_mutex_create(void);
+void platform_mutex_destroy(platform_mutex *mutex);
+void platform_mutex_lock(platform_mutex *mutex);
+void platform_mutex_unlock(platform_mutex *mutex);
+
+platform_cond *platform_cond_create(void);
+void platform_cond_destroy(platform_cond *cond);
+void platform_cond_wait(platform_cond *cond, platform_mutex *mutex);
+void platform_cond_signal(platform_cond *cond);
+void platform_cond_broadcast(platform_cond *cond);
+
+int platform_thread_start(platform_thread **thread,
+                          void (*entry)(void *), void *arg);
+void platform_thread_join(platform_thread *thread);
+
 #endif

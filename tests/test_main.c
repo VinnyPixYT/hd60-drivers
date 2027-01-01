@@ -15,6 +15,7 @@ int main(void)
     RUN(test_input);
     RUN(test_device);
     RUN(test_session);
+    RUN(test_writer);
     printf("all host tests passed\n");
     return 0;
 }

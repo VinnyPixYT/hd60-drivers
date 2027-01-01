@@ -2,7 +2,7 @@ CC ?= cc
 PKG_CONFIG ?= pkg-config
 
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
+CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -pthread
 CPPFLAGS += $(shell $(PKG_CONFIG) --cflags libusb-1.0)
 LDLIBS += $(shell $(PKG_CONFIG) --libs libusb-1.0)
 
@@ -19,6 +19,7 @@ CORE_SRC := \
 	src/input.c \
 	src/init_seq.c \
 	src/session.c \
+	src/file_writer.c \
 	src/platform_posix.c
 
 CLI_SRC := src/cli.c src/usb_libusb.c

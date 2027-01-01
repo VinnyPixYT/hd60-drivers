@@ -9,9 +9,10 @@ Not for the HD60 S, HD60 S+, HD60 X or HD60 Pro — those are different devices.
 > reconfiguration from 1080p, streaming H.264 High 1280×720 59.94 + MP2 48 kHz
 > stereo, clean Ctrl+C, and a second run without replugging. Other paths remain
 > unverified; see [docs/PLAN.md](docs/PLAN.md) for protocol notes, claim labels
-> and the exact verified subset. The Windows `hd60.exe` cross-build is implemented
-> (`make windows`) and statically links libusb, but Windows runtime behavior has
-> **not** been tested yet; see [docs/WINDOWS.md](docs/WINDOWS.md).
+> and the exact verified subset. Windows `hd60.exe` has been tested only in a
+> QEMU Windows VM (WinUSB): enumeration, cold firmware upload, input detection,
+> streaming and clean shutdown work, but VM captures still show MPEG-TS packet
+> loss; see [docs/WINDOWS.md](docs/WINDOWS.md) for the known issue and limitations.
 
 ## Goals
 
@@ -39,9 +40,13 @@ Not for the HD60 S, HD60 S+, HD60 X or HD60 Pro — those are different devices.
   extraction, I²C framing, encoder parameter scrambling/bitrate rewrites, recorded
   1080p60/derived 720p60 init and stop sequences, HDMI input timing/detection
   (`1080p`, `720p60`, `720p50`, `576p50`), session orchestration and clean shutdown.
-- Linux/POSIX libusb layer: enumerate/check the HD60, async bulk-IN MPEG-TS
-  streaming on EP `0x82` (eight 16 KB transfers in flight), vendor control and bulk
-  firmware upload on EP `0x01`.
+- Linux/POSIX and Windows libusb layer: enumerate/check the HD60, async bulk-IN
+  MPEG-TS streaming on EP `0x82` (64 16 KiB transfers in flight), vendor control
+  and bulk firmware upload on EP `0x01`. Capture file writes use a dedicated
+  writer thread with a bounded 16 MiB ring buffer; Ctrl+C drains and flushes it,
+  and exit stats report write duration, peak buffer use, overflow count, USB
+  transfer failures/short transfers and the streaming libusb event-loop gap.
+  `tools/ts_check.py` checks TS continuity in raw captures.
 - CLI:
   ```text
   hd60 detect
@@ -55,14 +60,16 @@ Not for the HD60 S, HD60 S+, HD60 X or HD60 Pro — those are different devices.
   until it is replugged; power-cycle/replug if that happens.
 - Windows platform layer (`src/platform_win32.c`): `SetConsoleCtrlHandler` for
   clean Ctrl+C handling, `%LOCALAPPDATA%` default paths, binary stdin/stdout mode
-  for pipes, and directory creation. `make windows` cross-compiles `hd60.exe`
+  for pipes, directory creation, and native Win32 thread/mutex/condition
+  primitives for the capture writer. `make windows` cross-compiles `hd60.exe`
   statically with official libusb 1.0.30 (WinUSB backend).
-- Host tests (`make test`) use synthetic firmware records and a fake-card transport
-  only; no real firmware bytes, captures or USB traces are in the repo.
+- Host tests (`make test`) use synthetic firmware records, a fake-card transport
+  and temporary files only; no real firmware bytes, captures or USB traces are in
+  the repo.
 
 macOS shares the POSIX platform code but has not been built or tested here yet.
-Windows runtime behavior (WinUSB enumeration, Ctrl+C, streaming, shutdown) is
-untested until the user runs the steps in [docs/WINDOWS.md](docs/WINDOWS.md).
+Windows `hd60.exe` has only been tested in a QEMU VM; its capture path still has
+a known packet-loss issue documented in [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ## Build and run on Linux
 
@@ -170,9 +177,10 @@ rewrites, firmware parsing/rejection/SHA/extraction, input timing/detection
 (including the 576p50 signature `0xb0c3`), boot/init/stop/shutdown replay and error
 steps, auto input reconfiguration (initial and periodic during streaming), clean
 Ctrl+C and sink-close shutdown, source-error handling, and source stop callbacks.
-Everything runs against synthetic data and a fake transport. The Windows platform
-code is compile-checked only by `make windows`; Windows runtime behavior still needs
-the user's test.
+Everything runs against synthetic data, a fake transport and temporary files.
+The Windows platform code is compile-checked by `make windows` and has been tested
+only in a QEMU Windows VM; capture packet loss remains a known issue documented in
+[docs/WINDOWS.md](docs/WINDOWS.md).
 
 ## Reference work and license
 

@@ -4,9 +4,10 @@ Status: Linux milestone 1 is implemented in C11 + libusb. Its core capture path
 passed host-only fake-card tests and Linux hardware tests on 2027-01-01 with a
 720p60 source. Only the behavior recorded under
 [Milestone 1 Linux hardware validation](#milestone-1-linux-hardware-validation-2027-01-01)
-is **[verified]**; all other paths remain unverified. Windows cross-compilation is
-implemented (`make windows` produces a statically linked `hd60.exe`), but it has
-**not** been run on Windows. See
+and [Windows VM validation](#windows-vm-validation-2027-01-01) is **[verified]**;
+all other paths remain unverified. Windows `hd60.exe` has been tested only in a
+QEMU Windows VM, where control, upload and shutdown paths worked but captures
+still show MPEG-TS packet loss (known issue). See
 [Milestone 1 implementation status](#milestone-1-implementation-status-2027-01-01)
 and [docs/WINDOWS.md](WINDOWS.md).
 
@@ -94,6 +95,43 @@ Not verified by this test (labels stay as documented above): `detect`, explicit
 `--input` overrides, `--bitrate`, `--param`, 1080p streaming, 720p50/576p50/1080i/
 480p inputs, HDCP/no-signal behavior, the shutdown `33 44 55` acknowledgement,
 periodic 2 s input rechecks while streaming, macOS, and Windows/WinUSB.
+
+## Windows VM validation (2027-01-01)
+
+`hd60.exe` was run only in a QEMU Windows VM (Windows `10.0.26300.7674`) with the
+HD60 passed through by QEMU `usb-host` and bound to WinUSB with Zadig. Physical
+Windows hardware was not tested.
+
+Verified in that VM:
+
+- WinUSB enumeration and read-only `hd60.exe detect` found `0fd9:005c` at high
+  speed with interface 0 and endpoints `0x01`, `0x81`, `0x82`, `0x83`
+  **[verified in QEMU Windows VM]**.
+- Cold firmware upload reported `bridge firmware: not running (request 0x02
+  stalled)` before upload, uploaded all 1477 records of the tested firmware,
+  auto-detected 720p60 from the initial 1080p setup, reconfigured, streamed, and
+  shut down with `card shut down` and exit code 0
+  **[verified in QEMU Windows VM]**.
+- A second run without replugging skipped firmware upload and streamed
+  **[verified in QEMU Windows VM]** (one earlier warm run logged
+  `shutdown handshake did not complete`).
+- Binary firmware extraction to a file, `-o -` stdout redirection and stdin
+  `-` input all produced the tested firmware SHA-256
+  **[verified in QEMU Windows VM]**.
+
+Known issue in the QEMU Windows VM captures:
+
+- Raw `.ts` files captured in the VM have MPEG-TS continuity-counter
+  discontinuities (lost packets) and FFmpeg decode errors. Direct Linux captures
+  on the same card/source have 0 continuity errors.
+- With 64x16 KiB in-flight transfers and a 16 MiB writer-thread ring buffer,
+  two 60 s auto-input xHCI captures had 122 and 59 continuity errors
+  (613 and 286 minimum missing packets); a 60 s `--input 720p60` capture had 31
+  continuity errors. Both xHCI and EHCI passthrough showed loss, EHCI worse.
+- The writer thread reduced loss substantially but did not eliminate it; root
+  cause remains unproven (QEMU/USB passthrough or guest USB stack is suspected).
+  Playback inside Windows was not observed. The writer-thread changes and
+  64x16 KiB transfers are not a complete fix.
 
 ## Prior work and licenses
 
@@ -429,11 +467,11 @@ the CLI works.
    - No kernel-mode virtual camera in the portable app (requires signing); OBS/VLC
      can consume the `.ts` file or UDP stream instead.
 5. **Testing**
-   - The agent cannot run Windows hardware tests or see video; the Windows build
-     is compile-checked only. [docs/WINDOWS.md](WINDOWS.md) gives exact Zadig,
-     firmware-copy and `.exe` test commands (`detect`, capture twice without
-     replugging, ffprobe, binary stdout extraction). Windows runtime behavior
-     remains **[guessed]** until the user reports results.
+   - The agent cannot run Windows hardware tests or see video;
+     [docs/WINDOWS.md](WINDOWS.md) gives Zadig, firmware-copy and `.exe` test
+     commands. `hd60.exe` has since been tested in a QEMU Windows VM: control,
+     upload and shutdown paths passed; VM captures still show TS packet loss
+     (known issue, see [Windows VM validation](#windows-vm-validation-2027-01-01)).
 
 ## Porting milestone 1 to Windows: Rust vs C
 
@@ -451,11 +489,10 @@ a file.
 | Cross-compile from Debian | `rustup target add x86_64-pc-windows-gnu` + mingw linker; still needs libusb or nusb Windows backend | `gcc-mingw-w64-x86-64` + static libusb build; one C codebase |
 | License | MIT (keep notice) | MIT (keep notice) |
 
-WinUSB setup (user, on Windows; untested by us): bind `0fd9:005c` to WinUSB once
-with Zadig (admin, select device, choose WinUSB, install) while Elgato software is
-closed; only one program can hold interface 0. No custom kernel driver or installer
-from us; document how to revert the driver. Windows-side runtime details remain
-**[guessed]** until the user tests them.
+WinUSB setup (user, on Windows): bind `0fd9:005c` to WinUSB once with Zadig
+(admin, select device, choose WinUSB, install) while Elgato software is closed;
+only one program can hold interface 0. No custom kernel driver or installer from
+us; document how to revert the driver. This was exercised in the QEMU Windows VM.
 
 Actual cross-build (2027-01-01; no sudo/install needed on the current host):
 ```sh
@@ -495,20 +532,24 @@ all other behavior is still unverified.
   `--bitrate`, advanced `--param` and `-v`.
 - Portable core (`src/protocol.c`, `src/firmware.c`, `src/device.c`,
   `src/input.c`, `src/session.c`, `src/init_seq.c`, `src/sha256.c`,
-  `src/transport.c`, `src/platform_posix.c`):
+  `src/transport.c`, `src/file_writer.c`, `src/platform_posix.c`):
   firmware validation/extraction and tested-SHA check; boot upload and start;
   1080p60/derived 720p60 init replay; bitrate/parameter rewrites; HDMI input
-  timing and detection (initial and every 2 s during streaming); 8 in-flight
-  16 KB async bulk-IN transfers; Ctrl+C/SIGTERM stop; stop sequence and
-  processor-off handshake; errors report libusb name and init step.
+  timing and detection (initial and every 2 s during streaming); 64 in-flight
+  16 KiB async bulk-IN transfers; 16 MiB capture writer thread with bounded ring
+  buffer (drain/flush on stop, explicit overflow abort) and exit stats;
+  Ctrl+C/SIGTERM stop; stop sequence and processor-off handshake; errors report
+  libusb name and init step.
 - `Makefile` builds `./hd60` natively on Linux, runs `make test`, and cross-builds
-  `hd60.exe` with `make windows`; `udev/` contains the reference udev rule;
-  `THIRD_PARTY/` contains both MIT notices; `docs/WINDOWS.md` covers WinUSB
-  setup/revert, firmware copy and Windows test commands.
+  `hd60.exe` with `make windows`; `tools/ts_check.py` checks MPEG-TS continuity;
+  `udev/` contains the reference udev rule; `THIRD_PARTY/` contains both MIT
+  notices; `docs/WINDOWS.md` covers WinUSB setup/revert, firmware copy and
+  Windows test commands.
 - `tests/` cover firmware parsing/extraction/hash, I²C framing, encoder
   scrambling/bitrate, init table shape and replay, boot/poll/shutdown fakes,
-  input detection/overrides, session stop/sink-close/source-error paths, and
-  initial/periodic auto input reconfiguration.
+  input detection/overrides, session stop/sink-close/source-error paths,
+  initial/periodic auto input reconfiguration, and writer-thread drain/wrap/
+  overflow/write-error behavior.
 
 Status of verification and remaining work:
 
@@ -518,10 +559,12 @@ Status of verification and remaining work:
   stay unverified.
 - Windows cross-compilation is implemented: `make windows` builds `hd60.exe`
   statically with libusb 1.0.30 (Win32 platform layer: Ctrl+C via
-  `SetConsoleCtrlHandler`, binary stdin/stdout mode, `%LOCALAPPDATA%` firmware path).
-  The PE32+ binary imports only `KERNEL32.dll` and `msvcrt.dll`; it has not been run
-  on Windows, so all Windows runtime behavior remains **[guessed]**. Test steps are
-  in [docs/WINDOWS.md](WINDOWS.md).
+  `SetConsoleCtrlHandler`, binary stdin/stdout mode, `%LOCALAPPDATA%` firmware path,
+  Win32 writer thread primitives). The PE32+ binary imports only `KERNEL32.dll` and
+  `msvcrt.dll`. It has been tested only in a QEMU Windows VM; control, upload,
+  shutdown and binary firmware checks passed, but VM capture files have known TS
+  packet loss (see [Windows VM validation](#windows-vm-validation-2027-01-01)).
+  Physical Windows hardware and Windows playback remain untested.
 - macOS build/hardware test is still not done.
 
 In scope:
@@ -573,7 +616,9 @@ video):
 - On Windows (after user binds WinUSB with Zadig and reports results per
   `docs/WINDOWS.md`): `hd60.exe detect`, firmware extraction (including binary
   stdout mode), clean Ctrl+C capture, and a second run without replugging work;
-  user confirms picture/sound with `ffprobe`, VLC or OBS. Not tested yet.
+  user confirms picture/sound with `ffprobe`, VLC or OBS. Control/upload/shutdown
+  and binary extraction work in the QEMU Windows VM; VM captures currently have
+  known TS packet loss and playback is not yet observed.
 - No firmware, Elgato binaries/installers, decompiled code or traces in Git history.
 - No flash-writing commands exist in the code; only reference-documented sequences
   are replayed.
@@ -595,19 +640,21 @@ Baseline note: the verified source was 720p60, so M1 now includes the
 
 ## Risks and open questions
 
-- mingw-w64 is installed and `hd60.exe` cross-builds, but no Windows runtime test
-  has been done; Windows behavior is entirely to be verified by the user.
+- mingw-w64 is installed and `hd60.exe` cross-builds. Windows has only been tested
+  in a QEMU VM: control/upload/shutdown work, but VM captures still have TS packet
+  loss; physical Windows hardware and lossless VM capture remain open.
 - WinUSB driver binding is a manual Windows prerequisite and can interfere with
   Elgato's software; document clearly and provide revert steps.
-- Windows behavior of libusb (enumeration, hotplug, timing of async cancellation,
-  console Ctrl+C cleanup) is **[guessed]** until tested on Windows.
+- Windows behavior of libusb was exercised in a QEMU VM (enumeration, cold
+  firmware upload, capture, Ctrl+C cleanup); VM capture packet loss remains
+  unexplained and physical Windows hardware is untested.
 - Firmware availability/hash: Elgato could change the 2.11.14 URL; we keep the
   hash and allow user-supplied extracted images. Never commit the package.
 - Init sequence data is MIT-licensed in the references but originates from Elgato
   app traces; keep attribution notices and do not include raw traces.
-- Hardware tests are driven by the user. Linux tests on 2027-01-01 verified the
-  subsets marked **[verified]** (reference baseline and our M1 binary); all other
-  claims, including Windows, stay **[reference]** or **[guessed]** until reproduced.
+- Hardware tests are driven by the user. Linux tests on 2027-01-01 and the QEMU
+  Windows VM test on 2027-01-01 verified the subsets marked **[verified]**;
+  all other claims stay **[reference]** or **[guessed]** until reproduced.
 
 ## References
 

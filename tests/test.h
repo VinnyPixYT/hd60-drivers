@@ -30,5 +30,6 @@ void test_firmware(void);
 void test_input(void);
 void test_device(void);
 void test_session(void);
+void test_writer(void);
 
 #endif

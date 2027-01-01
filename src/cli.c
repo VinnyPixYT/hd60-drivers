@@ -1,4 +1,5 @@
 #include "device.h"
+#include "file_writer.h"
 #include "firmware.h"
 #include "input.h"
 #include "platform.h"
@@ -271,8 +272,7 @@ static int parse_bitrate(const char *text, uint32_t *out)
 }
 
 typedef struct {
-    FILE *file;
-    uint64_t bytes;
+    hd60_file_writer *writer;
     int error;
 } file_sink;
 
@@ -283,11 +283,10 @@ static int file_sink_write(void *ctx, const uint8_t *data, size_t len)
     if (sink->error) {
         return 1;
     }
-    if (fwrite(data, 1, len, sink->file) != len || fflush(sink->file) != 0) {
+    if (hd60_writer_write(sink->writer, data, len) != 0) {
         sink->error = 1;
         return 1;
     }
-    sink->bytes += (uint64_t)len;
     return 0;
 }
 
@@ -313,13 +312,24 @@ static int cmd_capture(int argc, char **argv)
     const hd60_input_format *input;
     volatile sig_atomic_t stop = 0;
     file_sink sink;
+    hd60_writer_stats writer_stats;
+    hd60_libusb_stream_stats usb_stats;
+    int writer_stats_valid = 0;
+    int usb_stats_valid = 0;
+    int usb_opened = 0;
+    int session_ran = 0;
+    int session_rc = 0;
+    int writer_rc = 0;
     FILE *out = NULL;
     char default_fw[PATH_MAX];
     char msg[320];
-    int rc;
     int exit_code = 1;
     int i;
 
+    memset(&usb, 0, sizeof(usb));
+    memset(&sink, 0, sizeof(sink));
+    memset(&writer_stats, 0, sizeof(writer_stats));
+    memset(&usb_stats, 0, sizeof(usb_stats));
     hd60_encoder_settings_init(&extra);
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -422,8 +432,11 @@ static int cmd_capture(int argc, char **argv)
         hd60_firmware_free(&firmware);
         return 1;
     }
-    memset(&sink, 0, sizeof(sink));
-    sink.file = out;
+    sink.writer = hd60_writer_start(out, HD60_WRITER_DEFAULT_BUFFER_BYTES);
+    if (sink.writer == NULL) {
+        fprintf(stderr, "hd60: cannot start capture writer: %s\n", strerror(errno));
+        goto cleanup;
+    }
 
     if (platform_install_stop_handlers(&stop) != 0) {
         fprintf(stderr, "hd60: cannot install signal handlers: %s\n", strerror(errno));
@@ -434,12 +447,12 @@ static int cmd_capture(int argc, char **argv)
         fprintf(stderr, "hd60: %s\n", msg);
         goto cleanup;
     }
+    usb_opened = 1;
     hd60_libusb_transport(&usb, &transport);
     hd60_device_init(&device, transport);
     stream = hd60_libusb_stream_new(&usb);
     if (stream == NULL) {
         fprintf(stderr, "hd60: out of memory allocating USB stream transfers\n");
-        hd60_libusb_close(&usb);
         goto cleanup;
     }
     hd60_libusb_stream_source(stream, &source);
@@ -454,30 +467,72 @@ static int cmd_capture(int argc, char **argv)
     cfg.extra_param_count = extra.param_count;
     cfg.verbose = verbose;
 
-    rc = hd60_session_run(&device, &source, &cfg, file_sink_write, &sink, &stop,
-                          &result, &dev_err);
-    if (rc != 0) {
+    session_rc = hd60_session_run(&device, &source, &cfg, file_sink_write, &sink,
+                                  &stop, &result, &dev_err);
+    session_ran = 1;
+    if (session_rc != 0) {
         hd60_device_error_text(&dev_err, msg, sizeof(msg));
         fprintf(stderr, "hd60: %s\n", msg);
-    } else {
-        exit_code = sink.error ? 1 : 0;
-        if (sink.error) {
-            fprintf(stderr, "hd60: writing %s failed\n", output_path);
-        } else {
-            fprintf(stderr, "hd60: stopped after %llu bytes written to %s\n",
-                    (unsigned long long)sink.bytes, output_path);
-        }
     }
-    hd60_libusb_stream_free(stream);
-    stream = NULL;
-    hd60_libusb_close(&usb);
 
 cleanup:
+    if (stream != NULL) {
+        hd60_libusb_stream_get_stats(stream, &usb_stats);
+        usb_stats_valid = 1;
+        hd60_libusb_stream_free(stream);
+        stream = NULL;
+    }
+    if (usb_opened) {
+        hd60_libusb_close(&usb);
+        usb_opened = 0;
+    }
+    if (sink.writer != NULL) {
+        writer_rc = hd60_writer_finish(sink.writer);
+        hd60_writer_get_stats(sink.writer, &writer_stats);
+        writer_stats_valid = 1;
+        hd60_writer_destroy(sink.writer);
+        sink.writer = NULL;
+    }
     if (out != NULL) {
-        if (fclose(out) != 0 && exit_code == 0) {
+        if (fclose(out) != 0) {
             fprintf(stderr, "hd60: failed closing %s: %s\n", output_path, strerror(errno));
             exit_code = 1;
         }
+        out = NULL;
+    }
+    if (session_ran) {
+        if (session_rc != 0) {
+            exit_code = 1;
+        } else if (sink.error || writer_rc != 0) {
+            if (writer_stats_valid && writer_stats.overflow_count != 0) {
+                fprintf(stderr,
+                        "hd60: capture buffer overflow; capture aborted without dropping data silently\n");
+            }
+            if (writer_stats_valid && writer_stats.write_errors != 0 &&
+                writer_stats.last_errno != 0) {
+                fprintf(stderr, "hd60: writing %s failed: %s\n", output_path,
+                        strerror(writer_stats.last_errno));
+            } else {
+                fprintf(stderr, "hd60: writing %s failed\n", output_path);
+            }
+            exit_code = 1;
+        } else {
+            fprintf(stderr, "hd60: stopped after %llu bytes written to %s\n",
+                    (unsigned long long)writer_stats.bytes_written, output_path);
+            exit_code = 0;
+        }
+    }
+    if (writer_stats_valid || usb_stats_valid) {
+        fprintf(stderr,
+                "hd60: stats: bytes_written=%llu max_write_ms=%llu peak_buffer_bytes=%llu overflow_count=%llu write_errors=%llu failed_usb_transfers=%llu short_usb_transfers=%llu max_usb_event_gap_ms=%llu\n",
+                (unsigned long long)writer_stats.bytes_written,
+                (unsigned long long)writer_stats.max_write_ms,
+                (unsigned long long)writer_stats.peak_buffer_bytes,
+                (unsigned long long)writer_stats.overflow_count,
+                (unsigned long long)writer_stats.write_errors,
+                (unsigned long long)usb_stats.failed_transfers,
+                (unsigned long long)usb_stats.short_transfers,
+                (unsigned long long)usb_stats.max_event_gap_ms);
     }
     hd60_firmware_free(&firmware);
     return exit_code;

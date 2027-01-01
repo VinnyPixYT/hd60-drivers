@@ -1,10 +1,25 @@
 # Windows (WinUSB) guide
 
 Status: `hd60.exe` cross-compiles on Linux for x86-64 Windows, with libusb 1.0.30
-statically linked. **It has not been run on Windows yet.** Everything below is the
-planned test procedure; Windows runtime behavior remains **[guessed]** / unverified
-until the user reports results. Only the original **Elgato Game Capture HD60**
-(USB `0fd9:005c`) is supported, not HD60 S/S+/X/Pro.
+statically linked. It has been tested **only in a QEMU Windows VM**
+(Windows `10.0.26300.7674`, HD60 passed through with QEMU `usb-host`, bound to
+WinUSB with Zadig), not on physical Windows hardware. In that VM these behaviors
+worked: WinUSB enumeration/`detect` (high speed, four endpoints), cold upload of
+the 1477-record tested firmware, auto 720p60 detection/reconfiguration from 1080p,
+streaming, clean Ctrl+C shutdown, a second run without replugging that skipped
+upload, and binary firmware stdout/stdin extraction. Playback inside Windows has
+not been observed.
+
+**Known issue (Windows VM captures):** raw captures made in the QEMU Windows VM
+have MPEG-TS continuity errors / packet loss and FFmpeg decode errors. The loss
+occurred with both xHCI and EHCI passthrough and with auto input and
+`--input 720p60`; Linux direct captures on the same card/source had 0 continuity
+errors. Raising in-flight bulk-IN transfers to 64 and moving file writes to a
+16 MiB writer thread reduced but did not eliminate the loss (2027-01-01: two
+60 s auto-input captures had 122 and 59 continuity errors). Root cause is not
+proven; do not treat Windows VM captures as lossless yet. Only the original
+**Elgato Game Capture HD60** (USB `0fd9:005c`) is supported, not HD60
+S/S+/X/Pro.
 
 ## 1. Build `hd60.exe` on Linux
 
@@ -146,6 +161,14 @@ If you stored the firmware elsewhere, add
 default `--input auto` measures the input, reconfigures from the initial 1080p
 setup if needed, and checks again during streaming; `--input 720p60` skips input
 detection for comparison.
+
+Capture writes through a background writer thread with a bounded 16 MiB ring
+buffer and does not flush after every chunk. Ctrl+C drains and flushes the queue;
+a ring overflow aborts with an error instead of silently dropping data. Every
+capture prints an exit stats line with `max_write_ms`, `peak_buffer_bytes`,
+`overflow_count`, `write_errors`, `failed_usb_transfers`, `short_usb_transfers`
+and `max_usb_event_gap_ms` (the last measures end-of-call to next-call gaps in the
+streaming `libusb_handle_events` loop; shutdown cancellation is excluded).
 
 Run a second capture without replugging the card. It should say the bridge
 firmware is already running, skip the upload, stream, and shut down cleanly on
