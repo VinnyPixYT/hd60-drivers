@@ -4,12 +4,13 @@ Drivers and tools for the **original Elgato Game Capture HD60** (USB `0fd9:005c`
 
 Not for the HD60 S, HD60 S+, HD60 X or HD60 Pro — those are different devices.
 
-> Status: Linux milestone 1 implementation is written and its host-only tests pass
-> with a synthetic fake card. **It has not yet been verified on the real card by
-> this project's own code**; the 2027-01-01 baseline was the reference `hd60-linux`
-> driver. See [docs/PLAN.md](docs/PLAN.md) for protocol notes, claim labels and
-> the implementation/test checklist. Windows cross-compilation is deferred until
-> the Linux hardware test is reported.
+> Status: Linux milestone 1 passed its first Linux hardware test on 2027-01-01
+> with a 720p60 source: cold tested-firmware upload, auto 720p60 detection and
+> reconfiguration from 1080p, streaming H.264 High 1280×720 59.94 + MP2 48 kHz
+> stereo, clean Ctrl+C, and a second run without replugging. Other paths remain
+> unverified; see [docs/PLAN.md](docs/PLAN.md) for protocol notes, claim labels
+> and the exact verified subset. Windows cross-compilation is not yet tested on
+> Windows.
 
 ## Goals
 
@@ -143,6 +144,13 @@ plus MP2 48 kHz stereo; a 1080p source should show 1920x1080 59.94 fps instead.
 Recorded values are the default bitrate; `--bitrate KBPS` applies Elgato's
 documented rate-control rewrite and `--param REG=VALUE` overrides individual
 encoder registers (advanced, risky).
+
+Known capture-end artifact: `ffmpeg -v error -i capture.ts -f null -` reports one
+H.264 decode error at the end of both M1 captures and the earlier reference-driver
+capture. Removing the last H.264 access unit makes each video stream decode with
+zero errors, so this is likely truncation of the final frame when capture stops,
+not dropped USB data mid-stream. No fix is applied yet. `ffprobe`/`ffplay` still
+report and play the stream normally.
 
 ## Host tests
 

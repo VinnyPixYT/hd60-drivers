@@ -1,10 +1,12 @@
 # HD60 driver plan
 
-Status: Linux milestone 1 is implemented in C11 + libusb and passes host-only
-tests with a synthetic fake card (2027-01-01). Our own binary has **not** yet been
-verified on the real card; the baseline below used the reference `hd60-linux`
-driver. Windows cross-compilation is deferred until the user reports the Linux
-hardware result. See [Milestone 1 implementation status](#milestone-1-implementation-status-2027-01-01).
+Status: Linux milestone 1 is implemented in C11 + libusb. Its core capture path
+passed host-only fake-card tests and Linux hardware tests on 2027-01-01 with a
+720p60 source. Only the behavior recorded under
+[Milestone 1 Linux hardware validation](#milestone-1-linux-hardware-validation-2027-01-01)
+is **[verified]**; all other paths remain unverified. Windows cross-compilation is
+not yet built or tested here. See
+[Milestone 1 implementation status](#milestone-1-implementation-status-2027-01-01).
 
 Target device: the **original Elgato Game Capture HD60**, USB `0fd9:005c`.
 This is not the HD60 S, HD60 S+, HD60 X or HD60 Pro; those are different devices
@@ -14,9 +16,10 @@ This is not the HD60 S, HD60 S+, HD60 X or HD60 Pro; those are different devices
 
 Every protocol claim below is tagged with one of:
 
-- **[verified]** — reproduced on hardware in this project's tests. Baseline tests
-  on 2027-01-01 used the reference `hd60-linux` driver, not our code; only what
-  those tests actually demonstrated is marked verified below.
+- **[verified]** — reproduced on hardware in this project's tests. The
+  2027-01-01 baseline used the reference `hd60-linux` driver and the later
+  2027-01-01 M1 test used our own Linux binary; only what those tests actually
+  demonstrated is marked verified below.
 - **[reference]** — taken from prior work (`hd60-macos` and/or `hd60-linux`). Both
   projects report hardware testing on the original HD60; the 2027-01-01 baseline
   reproduced part of that with `hd60-linux` and is marked **[verified]** below.
@@ -53,7 +56,8 @@ Setup and results:
 
 Not established by this baseline (still **[reference]** or **[guessed]**):
 
-- Our own driver, the macOS path, and any Windows/WinUSB behavior.
+- Our own driver, the macOS path, and any Windows/WinUSB behavior (our own Linux
+  driver was tested separately; see the next section).
 - 1080p60/1080p30 output streaming, 1080p/720p50/576p50 inputs, HDCP and
   no-signal picture states, bitrate/parameter overrides, isolated
   receiver-register values, and the clean-shutdown handshake acknowledgement
@@ -61,6 +65,33 @@ Not established by this baseline (still **[reference]** or **[guessed]**):
 - The tested baseline source is 720p60, so milestone 1's 1080p60-only setup
   would need a 1080p source or the `hd60-linux` input-detection/720p60 port
   before reproducing this capture on that source.
+
+## Milestone 1 Linux hardware validation (2027-01-01)
+
+Our own Linux binary from commit `94b8d33` was tested on the same original HD60,
+Debian 13 x86_64 host and 720p60 source. Verified results:
+
+- Cold start: uploaded the tested firmware image (1477 records), detected the HDMI
+  input as 720p60, reconfigured from the initial 1080p setup, streamed, and exited
+  cleanly on Ctrl+C **[verified]**.
+- Second run without replugging: saw the bridge firmware already running, skipped
+  upload, streamed, and exited cleanly on Ctrl+C **[verified]**.
+- The two captures (`ours.ts`, 95 MB, and `ours2.ts`, 26 MB) were H.264 High
+  profile, 1280×720 at 59.94 fps plus MPEG-1 Layer II audio at 48 kHz stereo; the
+  user confirmed good video and audio **[verified for those captures]**.
+- Each capture showed one H.264 decode error in `ffplay`. `ffmpeg -v error -i`
+  reports exactly one error in each file, matching the baseline reference-driver
+  capture (`capture.ts`, also one error). After removing the last H.264 access unit
+  from each raw extracted video stream, all three decode with zero errors. TS sync
+  and continuity counters are intact after the initial non-TS bytes in our two
+  captures. Likely cause: truncation of the final access unit when capture stops,
+  not dropped USB data mid-stream. No fix is applied yet **[observed; root cause
+  not proven]**.
+
+Not verified by this test (labels stay as documented above): `detect`, explicit
+`--input` overrides, `--bitrate`, `--param`, 1080p streaming, 720p50/576p50/1080i/
+480p inputs, HDCP/no-signal behavior, the shutdown `33 44 55` acknowledgement,
+periodic 2 s input rechecks while streaming, macOS, and Windows/WinUSB.
 
 ## Prior work and licenses
 
@@ -135,8 +166,10 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
   - The tested image is 1477 records, 30975 bytes negotiated wire format, SHA-256
     `285bae6c7313fe12be513ca6c7a1c6790eb0ff8071a8e306170987004d941ebb`
     **[reference]**. Baseline uploading this 1477-record tested image succeeded
-    and the bridge started on our card **[verified]**; the byte-level record
-    layout was not independently inspected here and stays **[reference]**.
+    and the bridge started on our card **[verified]**; our Linux M1 driver repeated
+    the cold upload of this image and the bridge started on 2027-01-01 **[verified]**.
+    The byte-level record layout was not independently inspected here and stays
+    **[reference]**.
 - After the records, send the 8-byte command
   `08 00 00 00 70 00 00 00`, which starts execution at `0x70000000`
   **[reference]**.
@@ -165,6 +198,10 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
 - The baseline reference run drove the recorded init/poll machinery from cold
   boot through stream start **[verified, reference driver]**; the timeout values
   above stay **[reference]**.
+- Our Linux M1 driver replayed the recorded 1080p60 setup and the derived 720p60
+  setup during auto input reconfiguration and produced a valid 720p60 stream on
+  2027-01-01 **[verified]**; 1080p60 stream output and the other modes remain
+  unverified.
 - The traced 720p60 and 1080p30 sequences contain an HDMI-receiver re-init whose
   lock poll never completes on replay **[reference]**. `hd60-linux` therefore derives
   them from 1080p60 by replacing only same-position changed ops **[reference]**.
@@ -211,8 +248,11 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
 - Bulk IN transfers should be multiples of 188 bytes. `hd60-macos` uses eight async
   188 KB transfers; `hd60-linux` measured lower latency with 16 KB transfers
   **[reference]**.
-- Baseline capture showed a live picture (YAVG 146) **[verified for that
-  capture]**. The classification constants were not exercised (no HDCP/no-signal
+- Our Linux M1 captures on 2027-01-01 confirmed H.264 High profile, 1280×720 at
+  59.94 fps and MPEG-1 Layer II audio at 48 kHz stereo, with good video/audio
+  confirmed by the user **[verified for those captures]**. Baseline capture showed
+  a live picture (YAVG 146) **[verified for that capture]**. The classification
+  constants were not exercised (no HDCP/no-signal
   test) and remain **[reference]**: blank/HDCP = luma 0, card no-signal screen =
   luma 29, real black = luma 16. This project will not bypass HDCP.
 
@@ -225,9 +265,11 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
   the read-back is `33 44 55` **[reference]** (handshake originally from
   `elgato-gchd`). Skipping shutdown can leave the card needing a replug
   **[reference]**. Baseline: `smoke.sh` sent SIGINT and the recorder stopped
-  within the script's 10 s window with exit code 0 **[verified]**; whether the
-  `33 44 55` acknowledgement was reached was not separately recorded, so the
-  stop-sequence details stay **[reference]**.
+  within the script's 10 s window with exit code 0 **[verified]**. Our Linux M1
+  driver exited cleanly on Ctrl+C in two runs, and a second run without replugging
+  worked **[verified for the stop/rerun path]**; whether the `33 44 55`
+  acknowledgement was reached was not separately recorded, so the stop-sequence
+  details stay **[reference]**.
 
 ### HDMI input measurement and timing (later milestone)
 
@@ -239,9 +281,10 @@ I²C addresses used by the sequences (**[reference]**): `0x66` (H.264 encoder),
 - `hd60-linux` rewrites input timing registers for 720p/576p inputs and uses the
   720p output setup **[reference]**. Baseline verified receiver measurement and
   reconfiguration from the initial 1080p setup to a 720p60 input worked on our
-  source **[verified for the reference driver]**. Our M1 port includes this logic
-  (initial and 2 s periodic checks) to reproduce the baseline 720p60 capture with
-  our own code; our implementation itself is not yet hardware-verified. Elgato's
+  source **[verified for the reference driver]**. Our Linux M1 driver also
+  measured the 720p60 input and reconfigured from the initial 1080p setup to a
+  valid 720p60 stream on 2027-01-01 **[verified]**; the 2 s periodic recheck while
+  streaming was not separately observed and remains **[reference]**. Elgato's
   sequences only set the encoder for 1080p input; other inputs are black or
   cropped without this logic **[reference]**.
 - Note: `hd60-linux/src/input.rs` has `0xb0c1` in `detect()`, while its protocol
@@ -440,9 +483,10 @@ file on Linux, macOS and Windows (cross-compiled).
 
 ### Milestone 1 implementation status (2027-01-01)
 
-Implemented in this repository and verified only by host tests with synthetic
-records/fake transport (all new behavior stays **[reference]**/unverified until the
-user reports hardware results):
+Implemented in this repository and covered by host tests with synthetic
+records/fake transport. Linux hardware tests on 2027-01-01 verified only the
+subset listed under [Milestone 1 Linux hardware validation](#milestone-1-linux-hardware-validation-2027-01-01);
+all other behavior is still unverified.
 
 - `src/cli.c` + `src/usb_libusb.c`: `hd60 detect`, `hd60 firmware extract`,
   `hd60 capture` with default firmware path, file output, `--input`,
@@ -462,13 +506,15 @@ user reports hardware results):
   input detection/overrides, session stop/sink-close/source-error paths, and
   initial/periodic auto input reconfiguration.
 
-Not done/blocked here:
+Status of verification and remaining work:
 
-- Linux hardware verification by the user (`./hd60 detect` and `./hd60 capture`
-  with the 720p60 source, two runs without replugging, `ffprobe` check). The agent
-  cannot see video or perform hardware tests; no claim above is **[verified]** yet.
-- macOS build/hardware test and Windows cross-build (mingw-w64 is not installed);
-  both wait for the Linux hardware result.
+- Linux hardware verification on 2027-01-01 passed for cold firmware upload, auto
+  720p60 detection/reconfiguration from 1080p, streaming, clean Ctrl+C shutdown,
+  and a second run without replugging. Other Linux paths were not exercised and
+  stay unverified.
+- Windows cross-compilation is being added next; Windows runtime behavior remains
+  **[guessed]** until the user tests `hd60.exe` with WinUSB. macOS build/hardware
+  test is still not done.
 
 In scope:
 1. Repo build skeleton and portable core in C11 + libusb, platform layer for
