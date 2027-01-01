@@ -1,0 +1,50 @@
+# Build output and compiled binaries
+/build/
+/dist/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.dll
+*.pdb
+*.ilk
+
+# Elgato firmware — never commit (fetched/extracted on the user's machine)
+/firmware/
+*.bin
+*.zip
+BeddoLibrary.*
+
+# Captures, streams and USB traces
+/captures/
+/recordings/
+/traces/
+capture*.ts
+*.m2ts
+*.mp4
+*.mkv
+*.h264
+*.log
+
+# Local toolchains/dependencies
+/deps/
+/vendor/
+/sysroot/
+third_party/sysroot/
+
+# Secrets
+.env
+.env.*
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
